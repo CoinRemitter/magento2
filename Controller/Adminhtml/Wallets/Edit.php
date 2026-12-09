@@ -8,7 +8,8 @@ use Magento\Backend\App\Action;
 
 class Edit extends \Magento\Backend\App\Action
 {
-    
+    public const ADMIN_RESOURCE = 'Coinremitter_Checkout::coinremitter_wallets';
+
     protected $_coreRegistry;
 
     /**
@@ -36,6 +37,14 @@ class Edit extends \Magento\Backend\App\Action
      *
      * @see _isAllowed()
      */
+    protected function _isAllowed()
+    {
+        if (!$this->getRequest()->getParam('id')) {
+            return $this->_authorization->isAllowed('Coinremitter_Checkout::save');
+        }
+        return parent::_isAllowed();
+    }
+
     protected function _initAction()
     {
         $resultPage = $this->resultPageFactory->create();

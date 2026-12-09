@@ -39,37 +39,39 @@ class Edit extends \Magento\Backend\Block\Widget\Form\Container
         parent::_construct();
 
         $this->buttonList->remove('save');
-        if ($this->_coreRegistry->registry('coinremitter_wallets')->getId()) {
-            // $this->buttonList->update("save", "label", __("Update Wallet"));
-            $this->buttonList->add(
-                "save",
-                [
-                    'label' => __('Update Wallet'),
-                    'class' => 'save primary',
-                    'data_attribute' => [
-                        'mage-init' => ['button' => ['event' => 'save']],
-                        'form-role' => 'save',
+        if ($this->_isAllowedAction('Coinremitter_Checkout::save')) {
+            if ($this->_coreRegistry->registry('coinremitter_wallets')->getId()) {
+                // $this->buttonList->update("save", "label", __("Update Wallet"));
+                $this->buttonList->add(
+                    "save",
+                    [
+                        'label' => __('Update Wallet'),
+                        'class' => 'save primary',
+                        'data_attribute' => [
+                            'mage-init' => ['button' => ['event' => 'save']],
+                            'form-role' => 'save',
+                        ],
+                        'sort_order' => 90,
+                        'onclick' => 'newWallet()'
                     ],
-                    'sort_order' => 90,
-                    'onclick' => 'newWallet()'
-                ],
-                10
-            );
-        } else {
-            $this->buttonList->add(
-                "save",
-                [
-                    'label' => __('Save Wallet'),
-                    'class' => 'save primary',
-                    'data_attribute' => [
-                        'mage-init' => ['button' => ['event' => 'save']],
-                        'form-role' => 'save',
+                    10
+                );
+            } else {
+                $this->buttonList->add(
+                    "save",
+                    [
+                        'label' => __('Save Wallet'),
+                        'class' => 'save primary',
+                        'data_attribute' => [
+                            'mage-init' => ['button' => ['event' => 'save']],
+                            'form-role' => 'save',
+                        ],
+                        'sort_order' => 90,
+                        'onclick' => 'newWallet()'
                     ],
-                    'sort_order' => 90,
-                    'onclick' => 'newWallet()'
-                ],
-                10
-            );
+                    10
+                );
+            }
         }
         $this->_formScripts[] = "
 

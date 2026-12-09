@@ -3,10 +3,13 @@
 namespace Coinremitter\Checkout\Controller\Adminhtml\Wallets;
 
 use Magento\Backend\App\Action;
+use Magento\Framework\App\Action\HttpPostActionInterface;
 use Coinremitter\Checkout\Model\Wallets;
 
-class Delete extends \Magento\Backend\App\Action
+class Delete extends \Magento\Backend\App\Action implements HttpPostActionInterface
 {
+    public const ADMIN_RESOURCE = 'Coinremitter_Checkout::wallet_delete';
+
     public function execute()
     {
         $id = $this->getRequest()->getParam('id');

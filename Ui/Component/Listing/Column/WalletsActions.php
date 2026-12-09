@@ -73,6 +73,7 @@ class WalletsActions extends Column
                             'title' => __('Delete %1', $title),
                             'message' => __('Are you sure you want to delete a %1 wallet?', $title)
                         ],
+                        'post' => true,
                     ];
                 }
             }

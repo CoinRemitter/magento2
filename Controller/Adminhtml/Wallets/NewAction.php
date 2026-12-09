@@ -6,6 +6,8 @@ use Coinremitter\Checkout\Model\Wallets as Wallets;
 
 class NewAction extends \Magento\Backend\App\Action
 {
+    public const ADMIN_RESOURCE = 'Coinremitter_Checkout::save';
+
     /**
      * @var \Magento\Backend\Model\View\Result\Forward
      */
@@ -21,14 +23,6 @@ class NewAction extends \Magento\Backend\App\Action
     ) {
         $this->resultForwardFactory = $resultForwardFactory;
         parent::__construct($context);
-    }
-    
-    /**
-     * Authorization level
-     */
-    protected function isAllowed()
-    {
-        return $this->_authorization->isAllowed('Coinremitter_Checkout::save');
     }
 
     /**

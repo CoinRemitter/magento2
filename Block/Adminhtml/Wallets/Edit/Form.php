@@ -99,7 +99,13 @@ class Form extends \Magento\Backend\Block\Widget\Form\Generic
             $fieldset->addField(
                 'password',
                 'password',
-                ['name' => 'password', 'label' => __('Password'), 'title' => __('Password'), 'required' => true]
+                [
+                    'name' => 'password',
+                    'label' => __('Password'),
+                    'title' => __('Password'),
+                    'required' => false,
+                    'note' => __('Leave blank to keep existing password.')
+                ]
             );
             $fieldset->addField(
                 'exchange_rate_multiplier',
@@ -146,7 +152,7 @@ class Form extends \Magento\Backend\Block\Widget\Form\Generic
         // print_r($filled_data);
         // die;
         if ($model->getId()) {
-            $filled_data['password'] = $this->encryptor->decrypt($filled_data['password']);
+            unset($filled_data['password']);
         }
         $form->setUseContainer(true);
         $form->setValues($filled_data);

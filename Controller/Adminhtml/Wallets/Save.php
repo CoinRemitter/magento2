@@ -3,11 +3,14 @@
 namespace Coinremitter\Checkout\Controller\Adminhtml\Wallets;
 
 use Magento\Backend\App\Action;
+use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Encryption\EncryptorInterface;
 
-class Save extends \Magento\Backend\App\Action
+class Save extends \Magento\Backend\App\Action implements HttpPostActionInterface
 {
+    public const ADMIN_RESOURCE = 'Coinremitter_Checkout::save';
+
     /**
      * @var DataPersistorInterface
      */
@@ -51,14 +54,6 @@ class Save extends \Magento\Backend\App\Action
     }
 
     /**
-     * Authorization level
-     */
-    protected function isAllowed()
-    {
-        return $this->_authorization->isAllowed('Coinremitter_Checkout::save');
-    }
-
-    /**
      * Save action
      *
      * @SuppressWarnings(PHPMD.CyclomaticComplexity)
@@ -78,11 +73,12 @@ class Save extends \Magento\Backend\App\Action
             $model = $this->walletsFactory->create();
 
             $id = $this->getRequest()->getParam('id');
+            $existingWalletData = [];
             if ($id) {
                 try {
                     $model = $this->walletsRepository->getById($id);
-                    $walletData = $model->getData();
-                    $data['coin_symbol'] = $walletData['coin_symbol'];
+                    $existingWalletData = $model->getData();
+                    $data['coin_symbol'] = $existingWalletData['coin_symbol'];
                 } catch (LocalizedException $e) {
                     $this->messageManager->addErrorMessage(__('This wallet no longer exists.'));
                     return $resultRedirect->setPath('*/*/');
@@ -100,9 +96,17 @@ class Save extends \Magento\Backend\App\Action
                 //     return $resultRedirect->setPath('*/*/');
                 // }
             }
-            $data['password'] = $this->encryptor->encrypt($data['password']);
+            if (isset($data['password']) && $data['password'] !== '') {
+                $data['password'] = $this->encryptor->encrypt($data['password']);
+            } elseif ($id && !empty($existingWalletData['password'])) {
+                $data['password'] = $existingWalletData['password'];
+            } else {
+                $this->messageManager->addErrorMessage(__('Password field is required.'));
+                $resultRedirect->setRefererUrl('*/*/');
+                return $resultRedirect;
+            }
             $credencial = [
-                'x-api-key' => $data['api_key'],
+                'x-api-key' => $data['api_key'] ?? '',
                 'x-api-password' => $data['password']
             ];
             $walletData = $this->apiCall->getWalletBalance([], $credencial);
