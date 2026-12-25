@@ -197,4 +197,43 @@ class Api
     {
         return $this->api_url;
     }
+
+    /**
+     * Check whether the Magento order is in a canceled or closed state/status.
+     *
+     * @param \Magento\Sales\Api\Data\OrderInterface|\Magento\Sales\Model\Order $order
+     * @return bool
+     */
+    public function isMagentoOrderClosedOrCanceled($order): bool
+    {
+        if (!$order || !$order->getId()) {
+            return true;
+        }
+        $orderState = $order->getState();
+        $orderStatus = strtolower((string)$order->getStatus());
+        return $order->isCanceled()
+            || in_array(
+                $orderState,
+                [\Magento\Sales\Model\Order::STATE_CANCELED, \Magento\Sales\Model\Order::STATE_CLOSED],
+                true
+            )
+            || in_array($orderStatus, ['canceled', 'closed'], true);
+    }
+
+    /**
+     * Check whether payment processing must stop because the order was cancelled or closed.
+     * Expired invoices remain handled by the expired-invoice flow.
+     *
+     * @param \Magento\Sales\Api\Data\OrderInterface|\Magento\Sales\Model\Order $order
+     * @param int|string $coinremitterOrderStatus
+     * @return bool
+     */
+    public function isOrderCancelledOrClosed($order, $coinremitterOrderStatus): bool
+    {
+        if ($coinremitterOrderStatus == $this->orderStatusCode['cancelled']) {
+            return true;
+        }
+        return $this->isMagentoOrderClosedOrCanceled($order)
+            && $coinremitterOrderStatus != $this->orderStatusCode['expired'];
+    }
 }

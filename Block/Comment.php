@@ -97,6 +97,20 @@ class Comment extends \Magento\Framework\View\Element\Template
         $coinremitterOrder = $coinremitterOrder[0];
         $coinremitterOrder['transaction_meta'] = $coinremitterOrder['transaction_meta'] ? json_decode($coinremitterOrder['transaction_meta'], true) : [];
 
+        if ($this->apiCall->isOrderCancelledOrClosed($order, $coinremitterOrder['order_status'])) {
+            $cancelStatus = $statusCode['cancelled'];
+            if (
+                $coinremitterOrder['order_status'] != $cancelStatus
+                && $coinremitterOrder['order_status'] != $statusCode['expired']
+            ) {
+                $sql = "UPDATE `coinremitter_orders` SET `order_status` = ? WHERE `payment_address` = ?";
+                $connection->query($sql, [$cancelStatus, $address]);
+            }
+            $resultData['payment_status'] = $orderStatus[$cancelStatus];
+            $resultData['transactions'] = $this->apiCall->prepareReturnTrxData($coinremitterOrder['transaction_meta']);
+            return $resultData;
+        }
+
         $sql = "SELECT * FROM `coinremitter_wallets` WHERE `coin_symbol` = ?";
         $wallet = $connection->fetchAll($sql, [$coin]);
         if (empty($wallet)) {
@@ -147,21 +161,22 @@ class Comment extends \Magento\Framework\View\Element\Template
         $resultData['transactions'] = $this->apiCall->prepareReturnTrxData($trxMeta);
         foreach ($allTrx as $trx) {
             if (isset($trx['type']) && $trx['type'] == 'receive') {
-                $fiat_amount = ($trx['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
-                $minFiatAmount = $wallet['minimum_invoice_amount'];
-                if ($coinremitterOrder['fiat_symbol'] != 'USD') {
-                    $minFiatAmount = $wallet['minimum_invoice_amount'];
-                }
-                $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
-                $fiat_amount = number_format($fiat_amount, 2, '.', '');
-               // $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
-               // $currency = new Currency($currency);
-               // print_r($minFiatAmount);
-               // die;
-               // $fiat_amount = Tools::convertPrice($fiat_amount,$currency,false);
-                if ($fiat_amount < $minFiatAmount) {
-                    continue;
-                }
+                // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
+                // $fiat_amount = ($trx['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
+                // $minFiatAmount = $wallet['minimum_invoice_amount'];
+                // if ($coinremitterOrder['fiat_symbol'] != 'USD') {
+                //     $minFiatAmount = $wallet['minimum_invoice_amount'];
+                // }
+                // $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
+                // $fiat_amount = number_format($fiat_amount, 2, '.', '');
+                // $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
+                // $currency = new Currency($currency);
+                // print_r($minFiatAmount);
+                // die;
+                // $fiat_amount = Tools::convertPrice($fiat_amount,$currency,false);
+                // if ($fiat_amount < $minFiatAmount) {
+                //     continue;
+                // }
 
 
                 $transactionInfo = $this->apiCall->checkTransactionExists($coinremitterOrder['transaction_meta'], $trx['txid']);
@@ -243,6 +258,9 @@ class Comment extends \Magento\Framework\View\Element\Template
     {
         $objectManager = \Magento\Framework\App\ObjectManager::getInstance();
         $orders = $objectManager->create('\Magento\Sales\Model\Order')->load($_order_id);
+        if (!$orders->getId() || $this->apiCall->isMagentoOrderClosedOrCanceled($orders)) {
+            return;
+        }
         $orderState = $this->getStoreConfig('payment/coinremitter_checkout/order_status');
         $orders->setStatus($orderState);
         $orders->save();

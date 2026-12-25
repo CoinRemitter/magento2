@@ -60,11 +60,21 @@ class Webhook extends \Magento\Framework\App\Action\Action
         $expire_on = $coinremitterOrder['expiry_date'];
         $orderId = $coinremitterOrder['order_id'];
         $order = $this->getOrder($orderId);
-        $order_status = $order->getStatus();
+        if (!$order || !$order->getId()) {
+            return $this->getResponse()->setBody('Order not found');
+        }
 
         $statusCode = $this->apiCall->orderStatusCode;
-       // print_r($coinremitterOrder['order_status']);
-       // die;
+        if ($this->apiCall->isOrderCancelledOrClosed($order, $coinremitterOrder['order_status'])) {
+            if (
+                $coinremitterOrder['order_status'] != $statusCode['cancelled']
+                && $coinremitterOrder['order_status'] != $statusCode['expired']
+            ) {
+                $sql = "UPDATE `coinremitter_orders` SET `order_status` = ? WHERE `payment_address` = ?";
+                $connection->query($sql, [$statusCode['cancelled'], $address]);
+            }
+            return $this->getResponse()->setBody('Order cancelled');
+        }
         if (empty($coinremitterOrder['transaction_meta']) && $coinremitterOrder['order_status'] == $statusCode['pending'] && $expire_on != "") {
             $current = strtotime(date("Y-m-d H:i:s"));
             $expire_on = strtotime($expire_on);
@@ -107,20 +117,21 @@ class Webhook extends \Magento\Framework\App\Action\Action
             return $this->getResponse()->setBody('Invalid Address');
         }
 
-        $fiat_amount = ($transactionData['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
-        $minFiatAmount = $wallet['minimum_invoice_amount'];
-        if ($coinremitterOrder['fiat_symbol'] != 'USD') {
-            $minFiatAmount = $wallet['minimum_invoice_amount'];
-        }
-        $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
-        $fiat_amount = number_format($fiat_amount, 2, '.', '');
-       // $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
-       // $currency = new Currency($currency);
-       // $fiat_amount = Tools::convertPrice($fiat_amount, $currency, false);
+        // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
+        // $fiat_amount = ($transactionData['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
+        // $minFiatAmount = $wallet['minimum_invoice_amount'];
+        // if ($coinremitterOrder['fiat_symbol'] != 'USD') {
+        //     $minFiatAmount = $wallet['minimum_invoice_amount'];
+        // }
+        // $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
+        // $fiat_amount = number_format($fiat_amount, 2, '.', '');
+        // $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
+        // $currency = new Currency($currency);
+        // $fiat_amount = Tools::convertPrice($fiat_amount, $currency, false);
 
-        if ($fiat_amount < $minFiatAmount) {
-            return $this->getResponse()->setBody('Order amount is less than minimum amount');
-        }
+        // if ($fiat_amount < $minFiatAmount) {
+        //     return $this->getResponse()->setBody('Order amount is less than minimum amount');
+        // }
 
         $sql = "SELECT * FROM `coinremitter_orders` WHERE `payment_address` = ? LIMIT 1";
         $result = $connection->fetchAll($sql, [$address]);
@@ -239,6 +250,9 @@ class Webhook extends \Magento\Framework\App\Action\Action
     {
         $objectManager = \Magento\Framework\App\ObjectManager::getInstance();
         $orders = $objectManager->create('\Magento\Sales\Model\Order')->load($_order_id);
+        if (!$orders->getId() || $this->apiCall->isMagentoOrderClosedOrCanceled($orders)) {
+            return;
+        }
         $orderState = $this->getStoreConfig('payment/coinremitter_checkout/order_status');
         $orders->setStatus($orderState);
         $orders->save();

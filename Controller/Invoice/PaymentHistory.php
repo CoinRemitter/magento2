@@ -74,6 +74,11 @@ class PaymentHistory extends Action
             return $resultJson;
         }
 
+        if (!$order || !$order->getId()) {
+            $resultJson->setData(['flag' => 0, 'msg' => 'Order not found.']);
+            return $resultJson;
+        }
+
         $orderData['transaction_meta'] = $orderData['transaction_meta'] ? json_decode($orderData['transaction_meta'], true) : [];
         $orderStatus = $orderData['order_status'];
 
@@ -100,6 +105,24 @@ class PaymentHistory extends Action
                 "expire_on" => $expire_on,
             ]
         ];
+
+        if ($this->apiCall->isOrderCancelledOrClosed($order, $orderStatus)) {
+            $cancelStatus = $this->orderStatusCode['cancelled'];
+            if (
+                $orderStatus != $cancelStatus
+                && $orderStatus != $this->orderStatusCode['expired']
+            ) {
+                $sql = "UPDATE `coinremitter_orders` SET `order_status` = ? WHERE `payment_address` = ?";
+                $connection->query($sql, [$cancelStatus, $address]);
+            }
+            $this->_logger->info('PaymentHistory : Order #' . $orderData['order_id'] . ' is canceled or closed. Skipping payment update.');
+            $returnJson['flag'] = 0;
+            $returnJson['msg'] = 'Order is canceled or closed.';
+            $returnJson['data']['status'] = $this->orderStatus[$cancelStatus];
+            $returnJson['data']['status_code'] = $cancelStatus;
+            $resultJson->setData($returnJson);
+            return $resultJson;
+        }
 
         // Check Coinremitter API for in-flight transactions BEFORE marking
         // expired and cancelling.  Previously the code only checked the local DB
@@ -178,12 +201,14 @@ class PaymentHistory extends Action
             if ($trx['type'] != 'receive') {
                 continue;
             }
-            $fiat_amount = ($trx['amount'] * $orderData['fiat_amount']) / $orderData['crypto_amount'];
-            $fiat_amount = number_format($fiat_amount, 2, '.', '');
-            $minFiatAmount = $walletData['minimum_invoice_amount'];
-            if ($fiat_amount < $minFiatAmount) {
-                continue;
-            }
+
+            // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
+            // $fiat_amount = ($trx['amount'] * $orderData['fiat_amount']) / $orderData['crypto_amount'];
+            // $fiat_amount = number_format($fiat_amount, 2, '.', '');
+            // $minFiatAmount = $walletData['minimum_invoice_amount'];
+            // if ($fiat_amount < $minFiatAmount) {
+            //     continue;
+            // }
 
             $transactionInfo = $this->apiCall->checkTransactionExists($orderData['transaction_meta'], $trx['txid']);
             if (empty($transactionInfo)) {
@@ -232,6 +257,9 @@ class PaymentHistory extends Action
             if ($totalFiatPaidWithTruncation >= $orderData['fiat_amount']) {
                 $status = $this->orderStatusCode['paid'];
             }
+        }
+        if ($orderStatus == $this->orderStatusCode['expired']) {
+            $status = $this->orderStatusCode['expired'];
         }
         $trxMeta = json_encode($trxMeta);
         $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount` = ?, `paid_fiat_amount` = ?, `order_status` = ?, `transaction_meta` = ? WHERE payment_address = ?";
