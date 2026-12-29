@@ -147,109 +147,51 @@ class View extends \Magento\Backend\Block\Template implements \Magento\Backend\B
             return $resultData;
         }
         $transactionData = $transactionRes['data'];
-        $allTrx = $transactionData['transactions'];
+        $allTrx = $transactionData['transactions'] ?? [];
 
+        $expireTimestamp = $expire_on != "" ? strtotime($expire_on) : 0;
         $date_diff = 0;
-        if (empty($coinremitterOrder['transaction_meta']) && $expire_on != "") {
+        if ($expireTimestamp > 0) {
             $current = strtotime(date("Y-m-d H:i:s"));
-            $expire_on = strtotime($expire_on);
-            $date_diff = $expire_on - $current;
-            if ($date_diff < 1 && $statusCode['expired'] != $coinremitterOrder['order_status']) {
-                $this->orderManagement->cancel($orderId);
-                $this->checkoutSession->clearQuote();
-
-                $expiryStatus = $statusCode['expired'];
-                $total_paid = $transactionData['confirm_amount'];
-                $total_fiat_paid = number_format(($total_paid * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'], 2, '.', '');
-                $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount` = ?, `paid_fiat_amount` = ?, `order_status` = ?, `transaction_meta` = ? WHERE payment_address = ?";
-                $connection->query($sql, [$transactionData['confirm_amount'], $total_fiat_paid, $expiryStatus, json_encode($allTrx), $coinremitterOrder['payment_address']]);
-                $resultData['payment_status'] = $orderStatus[$expiryStatus];
-                return $resultData;
-            }
+            $date_diff = $expireTimestamp - $current;
         }
 
-        $updateOrderRequired = false;
-        $trxMeta = $coinremitterOrder['transaction_meta'];
-        $total_paid = 0;
+        $hasUnconfirmedPreExpiry = $this->apiCall->hasUnconfirmedPreExpiryTransaction($allTrx, $expireTimestamp);
+        $syncResult = $this->apiCall->syncAddressTransactions($coinremitterOrder, $allTrx, $expireTimestamp);
+        $updateOrderRequired = $syncResult['update_required'];
+        $trxMeta = $syncResult['trx_meta'];
+        $total_paid = $syncResult['total_paid'];
+        $total_fiat_paid = $syncResult['total_fiat_paid'];
+        $status = $syncResult['status'];
         $resultData['transactions'] = $this->apiCall->prepareReturnTrxData($trxMeta);
-        foreach ($allTrx as $trx) {
-            if (isset($trx['type']) && $trx['type'] == 'receive') {
-                // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
-                // $fiat_amount = ($trx['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
-                // $minFiatAmount = $wallet['minimum_invoice_amount'];
-                // if ($coinremitterOrder['fiat_symbol'] != 'USD') {
-                //     $minFiatAmount = $wallet['minimum_invoice_amount'];
-                // }
-                // $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
-                // $fiat_amount = number_format($fiat_amount, 2, '.', '');
-                // $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
-                // $currency = new Currency($currency);
 
-                // $fiat_amount = Tools::convertPrice($fiat_amount,$currency,false);
-                // if ($fiat_amount < $minFiatAmount) {
-                //     continue;
-                // }
+        $shouldExpire = $this->apiCall->isInvoiceExpirable($status)
+            && $expireTimestamp > 0
+            && $date_diff < 1
+            && !$hasUnconfirmedPreExpiry;
 
-                $transactionInfo = $this->apiCall->checkTransactionExists($coinremitterOrder['transaction_meta'], $trx['txid']);
-                if (empty($transactionInfo)) {
-                    $updateOrderRequired = true;
-                    $trxMeta[$trx['txid']] = $trx;
-                } else {
-                    if ($transactionInfo['status_code'] != $trx['status_code']) {
-                        $trxMeta[$trx['txid']] = $trx;
-                        $updateOrderRequired = true;
-                    }
-                }
-                if ($trx['status_code'] == 1) {
-                    $total_paid += $trx['amount'];
-                }
-            }
+        if ($shouldExpire) {
+            $this->orderManagement->cancel($orderId);
+            $this->checkoutSession->clearQuote();
+            $status = $statusCode['expired'];
+            $updateOrderRequired = true;
         }
 
         if (!$updateOrderRequired) {
             return $resultData;
         }
 
-        $truncationValue = $this->apiCall->truncationValue;
-        if ($coinremitterOrder['fiat_symbol'] != 'USD') {
-            $conversionParam = [
-            'crypto' => $coinremitterOrder['coin_symbol'],
-            'crypto_amount' => $coinremitterOrder['crypto_amount'],
-            'fiat' => 'USD',
-            ];
-            $cryptoToUsdRate = $this->apiCall->getCryptoToFiatRate($conversionParam);
-            if ($cryptoToUsdRate['success']) {
-                $usdAmount = $cryptoToUsdRate['data'][0]['amount'];
-            }
-            $truncationValue = ($coinremitterOrder['fiat_amount'] * $truncationValue) / $usdAmount;
-        }
-        $truncationValue = number_format($truncationValue, 4, '.', '');
-        $total_fiat_paid = number_format(($total_paid * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'], 2, '.', '');
-        $totalFiatPaidWithTruncation = $total_fiat_paid + $truncationValue;
-
-        $status = $coinremitterOrder['order_status'];
-        if ($total_paid == $coinremitterOrder['crypto_amount']) {
-            $status = $statusCode['paid'];
-        } elseif ($total_paid > $coinremitterOrder['crypto_amount']) {
-            $status = $statusCode['over_paid'];
-        } elseif ($total_paid != 0 && $total_paid < $coinremitterOrder['crypto_amount']) {
-            $status = $statusCode['under_paid'];
-            if ($totalFiatPaidWithTruncation >= $coinremitterOrder['fiat_amount']) {
-                $status = $statusCode['paid'];
-            }
-        }
-
-        $trxMeta = json_encode($trxMeta);
+        $trxMetaJson = json_encode($trxMeta);
         if ($coinremitterOrder['order_status'] == $statusCode['expired']) {
             $this->orderManagement->cancel($orderId);
             $this->checkoutSession->clearQuote();
             $status = $statusCode['expired'];
         }
         if ($status == $statusCode['paid'] || $status == $statusCode['over_paid']) {
-            $this->orderConfirm($orderId);
+            $this->apiCall->confirmOrder($orderId);
         }
         $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount` = ?, `paid_fiat_amount` = ?, `order_status` = ?, `transaction_meta` = ? WHERE payment_address = ?";
-        $connection->query($sql, [$total_paid, $total_fiat_paid, $status, $trxMeta, $coinremitterOrder['payment_address']]);
+        $connection->query($sql, [$total_paid, $total_fiat_paid, $status, $trxMetaJson, $coinremitterOrder['payment_address']]);
 
         $resultData['btnShow'] = 0;
         if ($status == $statusCode['under_paid'] || $status == $statusCode['pending']) {
@@ -259,21 +201,8 @@ class View extends \Magento\Backend\Block\Template implements \Magento\Backend\B
         $resultData['payment_status'] = $orderStatus[$status];
         $resultData['total_paid'] = number_format($total_paid, 8, '.', '');
         $resultData['total_pending'] = number_format($coinremitterOrder['crypto_amount'] - $total_paid, 8, '.', '');
-        $resultData['transactions'] = $this->apiCall->prepareReturnTrxData(json_decode($trxMeta, true));
+        $resultData['transactions'] = $this->apiCall->prepareReturnTrxData($trxMeta);
         return $resultData;
-    }
-
-    public function orderConfirm($_order_id)
-    {
-        $objectManager = \Magento\Framework\App\ObjectManager::getInstance();
-        $orders = $objectManager->create('\Magento\Sales\Model\Order')->load($_order_id);
-        if (!$orders->getId() || $this->apiCall->isMagentoOrderClosedOrCanceled($orders)) {
-            return;
-        }
-        $orderState = $this->getStoreConfig('payment/coinremitter_checkout/order_status');
-        $orders->setStatus($orderState);
-        $orders->save();
-        $this->downloadableOrder($_order_id);
     }
 
     public function getStoreConfig($_env)
@@ -283,27 +212,5 @@ class View extends \Magento\Backend\Block\Template implements \Magento\Backend\B
             \Magento\Store\Model\ScopeInterface::SCOPE_STORE
         );
         return $_val;
-    }
-
-    public function downloadableOrder($orderId)
-    {
-        $objectManager = \Magento\Framework\App\ObjectManager::getInstance();
-        $order = $objectManager->create('Magento\Sales\Api\Data\OrderInterface')->load($orderId);
-        $orderItems = $order->getAllItems();
-        $isDownloadableType = null;
-        foreach ($orderItems as $item) {
-            $product = $this->productRepository->get($item->getSku());
-            if ($product->getTypeId() === \Magento\Downloadable\Model\Product\Type::TYPE_DOWNLOADABLE) {
-                $isDownloadableType = true;
-                break;
-            }
-        }
-        if ($isDownloadableType) {
-            $resource = $objectManager->get('Magento\Framework\App\ResourceConnection');
-            $connection = $resource->getConnection();
-            $status = \Magento\Downloadable\Model\Link\Purchased\Item::LINK_STATUS_AVAILABLE;
-            $sql = "UPDATE downloadable_link_purchased_item SET status = ? WHERE purchased_id IN (SELECT purchased_id FROM downloadable_link_purchased WHERE order_id = ?)";
-            $result = $connection->query($sql, [$status, $orderId]);
-        }
     }
 }

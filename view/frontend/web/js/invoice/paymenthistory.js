@@ -13,6 +13,7 @@ require(
         }
         var interval = null;
         var checkPaymentInterval = null;
+        var hasPendingTransaction = false;
         var imageBase = $("#imageBase").val();
         $(document).ready(function () {
             ajaxCall();
@@ -61,8 +62,16 @@ require(
                 var minutes = Math.floor((date_diff % (1000 * 60 * 60)) / (1000 * 60));
                 var seconds = Math.floor((date_diff % (1000 * 60)) / 1000);
                 if (hours < 0 && minutes < 0 && seconds < 0) {
-                    var order_id = $("#order_id").val();
                     clearInterval(interval);
+                    interval = null;
+                    if (hasPendingTransaction) {
+                        $("#ehours").html('00');
+                        $("#eminutes").html('00');
+                        $("#eseconds").html('00');
+                        return;
+                    }
+                    clearInterval(checkPaymentInterval);
+                    var order_id = $("#order_id").val();
                     funExpire(order_id);
                     return;
                 } else {
@@ -83,8 +92,12 @@ require(
             }).done(function (response) {
 
                 if (response.flag == 0) {
-                      clearInterval(interval);
-                      clearInterval(checkPaymentInterval);
+                    clearInterval(interval);
+                    interval = null;
+                    clearInterval(checkPaymentInterval);
+                    if (!response.data) {
+                        return;
+                    }
                 }
 
                 let data = response.data
@@ -94,16 +107,62 @@ require(
 
 
                 if (data.status_code == ORDER_STATUS.expired) {
-                     funExpire(data.order_id);
+                    clearInterval(interval);
+                    interval = null;
+                    clearInterval(checkPaymentInterval);
+                    funExpire(data.order_id);
+                    return;
                 } else if (data.status_code == ORDER_STATUS.paid || data.status_code == ORDER_STATUS.over_paid) {
+                    clearInterval(interval);
+                    interval = null;
+                    clearInterval(checkPaymentInterval);
                     window.location = BASE_URL + "coinremitter/invoice/success?order_id=" + data.order_id;
+                    return;
                 } else {
-                    if (Object.keys(transactions).length && data.status_code == ORDER_STATUS.pending) {
-                         clearInterval(interval);
-                         $("#paymentStatus").empty();
+                    var hasTransactions = transactions && Object.keys(transactions).length > 0;
+                    var hasPendingTx = false;
+                    if (hasTransactions) {
+                        $.each(Object.values(transactions), function (index, payment) {
+                            if (Number(payment.status_code) === 0) {
+                                hasPendingTx = true;
+                                return false;
+                            }
+                        });
                     }
+                    hasPendingTransaction = hasPendingTx;
+
+                    if (data.status_code == ORDER_STATUS.pending || data.status_code == ORDER_STATUS.under_paid) {
+                        if (!hasPendingTx && data.expire_on) {
+                            if (!hasTransactions) {
+                                $("#paymentStatus").html("<span style='margin-top: 5px;'>Awaiting Payment</span><div></div>");
+                            } else {
+                                $("#paymentStatus").html("<span>Payment Status : " + data.status + "</span>");
+                            }
+
+                            $("#expire_on").val(data.expire_on);
+                            if ($("#ehours").length === 0) {
+                                $("#timerStatus").html('<span>Your order expired in</span><ul><li><span id="ehours">00</span></li><li><span id="eminutes">00</span></li><li><span id="eseconds">00</span></li></ul>');
+                            }
+                            if (!interval) {
+                                interval = setInterval(dateTimer, 1000);
+                            }
+                            dateTimer();
+                        } else {
+                            clearInterval(interval);
+                            interval = null;
+                            $("#expire_on").val('');
+                            $("#paymentStatus").empty();
+                            $("#timerStatus").html("<span>Payment Status : " + data.status + "</span>");
+                        }
+                    } else {
+                        clearInterval(interval);
+                        interval = null;
+                        $("#paymentStatus").empty();
+                        $("#timerStatus").html("<span>Payment Status : " + data.status + "</span>");
+                    }
+
                     var paymenthistory = "";
-                    if (Object.keys(transactions).length) {
+                    if (hasTransactions) {
                         $.each(Object.values(transactions), function (index, payment) {
                             var confirmations = '';
                             if (payment.status_code) {
@@ -114,13 +173,7 @@ require(
 
                             paymenthistory += '<div class="cr-plugin-history-box"><div class="cr-plugin-history">' + confirmations + '<div class="cr-plugin-history-des"><span><a href="' + payment.explorer_url + '" target="_blank">' + payment.txid.slice(0, 16) + '...</a></span><p>' + payment.amount + ' ' + data.coin_symbol + '</p></div><div class="cr-plugin-history-date"><span title="' + payment.date + ' (UTC)">' + dateDiff(payment.date) + '</span></div></div></div>';
                         });
-                           $("#timerStatus").html("<span>Payment Status : " + data.status + "</span>");
                     } else {
-                        $("#paymentStatus").html("<span style='margin-top: 5px;'>Awaiting Payment</span><div></div>");
-                        $("#expire_on").val(data.expire_on);
-                        if ($("#timerStatus").html() == '') {
-                            $("#timerStatus").html('<span>Your order expired in</span><ul><li><span id="ehours">00</span></li><li><span id="eminutes">00</span></li><li><span id="eseconds">00</span></li></ul>');
-                        }
                         paymenthistory = '<div class="cr-plugin-history-box"><div class="cr-plugin-history"><div class="cr-plugin-history-des cr-plugin-no-history" style="text-align: center;"><p>No Transaction Found</p></div></div></div>';
                     }
                     $("#cr-plugin-history-list").html(paymenthistory);

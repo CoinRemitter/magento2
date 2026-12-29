@@ -124,51 +124,10 @@ class PaymentHistory extends Action
             return $resultJson;
         }
 
-        // Check Coinremitter API for in-flight transactions BEFORE marking
-        // expired and cancelling.  Previously the code only checked the local DB
-        // (transaction_meta), which could be empty even when a payment had already been
-        // broadcast on-chain, causing premature cancellation of a pending payment.
-        if (empty($orderData['transaction_meta']) && $date_diff < 1 && $expire_on != "") {
-            $this->_logger->info('PaymentHistory : Order #' . $orderData['order_id'] . ' reached expiry date (' . $expire_on . '). Checking Coinremitter API for on-chain transactions...');
-
-            // Fetch the wallet credentials needed to query the API.
-            $sql = "SELECT * FROM `coinremitter_wallets` WHERE `coin_symbol` = ?";
-            $walletDataForExpiry = $connection->fetchAll($sql, [$orderData['coin_symbol']]);
-
-            $hasOnChainTransactions = false;
-            $txCount = 0;
-            if (!empty($walletDataForExpiry)) {
-                $walletForExpiry = $walletDataForExpiry[0];
-                $credentialsForExpiry = [
-                    "x-api-key"      => $walletForExpiry['api_key'],
-                    "x-api-password" => $walletForExpiry['password'],
-                ];
-                $apiTxRes = $this->apiCall->getTransactionByAddress(
-                    ['address' => $address],
-                    $credentialsForExpiry
-                );
-                if ($apiTxRes && $apiTxRes['success'] && !empty($apiTxRes['data']['transactions'])) {
-                    $hasOnChainTransactions = true;
-                    $txCount = count($apiTxRes['data']['transactions']);
-                }
-            }
-
-            if ($hasOnChainTransactions) {
-                $this->_logger->info('PaymentHistory : Order #' . $orderData['order_id'] . ' has ' . $txCount . ' on-chain transaction(s) via API. Skipping premature cancellation.');
-            } else {
-                // No transactions found on-chain either — safe to expire.
-                $this->_logger->info('PaymentHistory : Order #' . $orderData['order_id'] . ' has 0 on-chain transactions via API. Cancelling order and setting status to expired.');
-                $expireStatus = $this->orderStatusCode['expired'];
-                $sql = "UPDATE `coinremitter_orders` SET `order_status` = ? WHERE `id` = ?";
-                $connection->query($sql, [$expireStatus, $orderData['id']]);
-                $returnJson['data']['status'] = $this->orderStatus[$expireStatus];
-                $returnJson['data']['status_code'] = $expireStatus;
-                $this->orderManagement->cancel($orderData['order_id']);
-                $resultJson->setData($returnJson);
-                return $resultJson;
-            }
+        if ($orderStatus == $this->orderStatusCode['expired']) {
+            $resultJson->setData($returnJson);
+            return $resultJson;
         }
-
 
         $sql = "SELECT * FROM `coinremitter_wallets` WHERE `coin_symbol` = ?";
         $walletData = $connection->fetchAll($sql, [$orderData['coin_symbol']]);
@@ -192,82 +151,46 @@ class PaymentHistory extends Action
             return $resultJson;
         }
 
+        $allTrx = $transactionsRes['data']['transactions'] ?? [];
+        $expireTimestamp = !empty($orderData['expiry_date']) ? strtotime($orderData['expiry_date']) : 0;
+        $hasUnconfirmedPreExpiry = $this->apiCall->hasUnconfirmedPreExpiryTransaction($allTrx, $expireTimestamp);
 
-        $trxMeta = $orderData['transaction_meta'];
-        $allTrx = $transactionsRes['data']['transactions'];
-        $updateOrderRequired = false;
-        $total_paid = 0;
-        foreach ($allTrx as $trx) {
-            if ($trx['type'] != 'receive') {
-                continue;
-            }
+        $syncResult = $this->apiCall->syncAddressTransactions($orderData, $allTrx, $expireTimestamp);
+        $updateOrderRequired = $syncResult['update_required'];
+        $trxMeta = $syncResult['trx_meta'];
+        $total_paid = $syncResult['total_paid'];
+        $total_fiat_paid = $syncResult['total_fiat_paid'];
+        $status = $syncResult['status'];
 
-            // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
-            // $fiat_amount = ($trx['amount'] * $orderData['fiat_amount']) / $orderData['crypto_amount'];
-            // $fiat_amount = number_format($fiat_amount, 2, '.', '');
-            // $minFiatAmount = $walletData['minimum_invoice_amount'];
-            // if ($fiat_amount < $minFiatAmount) {
-            //     continue;
-            // }
+        $shouldExpire = $this->apiCall->isInvoiceExpirable($status)
+            && $expireTimestamp > 0
+            && $date_diff < 1
+            && !$hasUnconfirmedPreExpiry;
 
-            $transactionInfo = $this->apiCall->checkTransactionExists($orderData['transaction_meta'], $trx['txid']);
-            if (empty($transactionInfo)) {
-                $updateOrderRequired = true;
-                $trxMeta[$trx['txid']] = $trx;
-            } else {
-                if ($transactionInfo['status_code'] != $trx['status_code']) {
-                    $trxMeta[$trx['txid']] = $trx;
-                    $updateOrderRequired = true;
-                }
-            }
-            if ($trx['status_code'] == 1) {
-                $total_paid += $trx['amount'];
-            }
-        }
-
-        if (!$updateOrderRequired) {
+        if ($shouldExpire) {
+            $this->_logger->info('PaymentHistory : Order #' . $orderData['order_id'] . ' reached expiry date (' . $expire_on . ') with status ' . $this->orderStatus[$status] . ' and no unconfirmed pre-expiry transactions. Expiring order.');
+            $status = $this->orderStatusCode['expired'];
+            $updateOrderRequired = true;
+            $this->orderManagement->cancel($orderData['order_id']);
+        } elseif (!$updateOrderRequired) {
             $resultJson->setData($returnJson);
             return $resultJson;
         }
 
-        $truncationValue = $this->apiCall->truncationValue;
-        if ($orderData['fiat_symbol'] != 'USD') {
-            $conversionParam = [
-                'crypto' => $orderData['coin_symbol'],
-                'crypto_amount' => $orderData['crypto_amount'],
-                'fiat' => 'USD',
-            ];
-            $cryptoToUsdRate = $this->apiCall->getCryptoToFiatRate($conversionParam);
-            if ($cryptoToUsdRate['success']) {
-                $usdAmount = $cryptoToUsdRate['data'][0]['amount'];
-            }
-            $truncationValue = ($orderData['fiat_amount'] * $truncationValue) / $usdAmount;
-        }
-        $truncationValue = number_format($truncationValue, 4, '.', '');
-        $total_fiat_paid = number_format(($total_paid * $orderData['fiat_amount']) / $orderData['crypto_amount'], 2, '.', '');
-        $totalFiatPaidWithTruncation = $total_fiat_paid + $truncationValue;
-
-        $status = $orderStatus;
-        if ($total_paid == $orderData['crypto_amount']) {
-            $status = $this->orderStatusCode['paid'];
-        } elseif ($total_paid > $orderData['crypto_amount']) {
-            $status = $this->orderStatusCode['over_paid'];
-        } elseif ($total_paid != 0 && $total_paid < $orderData['crypto_amount']) {
-            $status = $this->orderStatusCode['under_paid'];
-            if ($totalFiatPaidWithTruncation >= $orderData['fiat_amount']) {
-                $status = $this->orderStatusCode['paid'];
-            }
-        }
-        if ($orderStatus == $this->orderStatusCode['expired']) {
-            $status = $this->orderStatusCode['expired'];
-        }
-        $trxMeta = json_encode($trxMeta);
+        $trxMetaJson = json_encode($trxMeta);
         $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount` = ?, `paid_fiat_amount` = ?, `order_status` = ?, `transaction_meta` = ? WHERE payment_address = ?";
-        $connection->query($sql, [$total_paid, $total_fiat_paid, $status, $trxMeta, $orderData['payment_address']]);
+        $connection->query($sql, [$total_paid, $total_fiat_paid, $status, $trxMetaJson, $orderData['payment_address']]);
+
+        if (
+            in_array((int)$status, [$this->orderStatusCode['paid'], $this->orderStatusCode['over_paid']], true)
+            && !in_array((int)$orderStatus, [$this->orderStatusCode['paid'], $this->orderStatusCode['over_paid']], true)
+        ) {
+            $this->apiCall->confirmOrder($orderData['order_id']);
+        }
 
         $returnJson['data']['status'] = $this->orderStatus[$status];
         $returnJson['data']['status_code'] = $status;
-        $returnJson['data']['transactions'] = $this->apiCall->prepareReturnTrxData(json_decode($trxMeta, true));
+        $returnJson['data']['transactions'] = $this->apiCall->prepareReturnTrxData($trxMeta);
         $returnJson['data']['paid_amount'] = $total_paid;
         $returnJson['data']['pending_amount'] = number_format($orderData['crypto_amount'] - $total_paid, 8, '.', '');
         $resultJson->setData($returnJson);

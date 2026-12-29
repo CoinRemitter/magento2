@@ -75,19 +75,6 @@ class Webhook extends \Magento\Framework\App\Action\Action
             }
             return $this->getResponse()->setBody('Order cancelled');
         }
-        if (empty($coinremitterOrder['transaction_meta']) && $coinremitterOrder['order_status'] == $statusCode['pending'] && $expire_on != "") {
-            $current = strtotime(date("Y-m-d H:i:s"));
-            $expire_on = strtotime($expire_on);
-            $date_diff = $expire_on - $current;
-            if ($date_diff < 1 && $statusCode['expired'] != $coinremitterOrder['order_status']) {
-                $this->orderManagement->cancel($orderId);
-
-                $expiryStatus = $statusCode['expired'];
-                $sql = "UPDATE `coinremitter_orders` SET `order_status` = ? WHERE `payment_address` = ?";
-                $connection->query($sql, [$expiryStatus, $address]);
-                return $this->getResponse()->setBody('Order expired');
-            }
-        }
 
         $sql = "SELECT * FROM `coinremitter_wallets` WHERE `coin_symbol` = ?";
         $resultWallet = $connection->fetchAll($sql, [$coin]);
@@ -115,6 +102,24 @@ class Webhook extends \Magento\Framework\App\Action\Action
 
         if (strtolower($transactionData['address']) != strtolower($coinremitterOrder['payment_address'])) {
             return $this->getResponse()->setBody('Invalid Address');
+        }
+
+        if ($this->apiCall->isInvoiceExpirable($coinremitterOrder['order_status']) && $expire_on != "") {
+            $expireTimestamp = strtotime($expire_on);
+            $txTimestamp = $this->apiCall->getTransactionTimestamp($transactionData);
+            if ($txTimestamp <= 0) {
+                $txTimestamp = strtotime(date("Y-m-d H:i:s"));
+            }
+            if ($expireTimestamp > 0 && $txTimestamp > $expireTimestamp) {
+                if (!$this->apiCall->hasUnconfirmedPreExpiryTransaction($coinremitterOrder['transaction_meta'], $expireTimestamp)) {
+                    $this->orderManagement->cancel($orderId);
+
+                    $expiryStatus = $statusCode['expired'];
+                    $sql = "UPDATE `coinremitter_orders` SET `order_status` = ? WHERE `payment_address` = ?";
+                    $connection->query($sql, [$expiryStatus, $address]);
+                }
+                return $this->getResponse()->setBody('Order expired');
+            }
         }
 
         // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
@@ -171,7 +176,7 @@ class Webhook extends \Magento\Framework\App\Action\Action
             'fiat' => 'USD',
             ];
             $cryptoToUsdRate = $this->apiCall->getCryptoToFiatRate($conversionParam);
-            if ($cryptoToUsdRate['success']) {
+            if (!empty($cryptoToUsdRate['success']) && !empty($cryptoToUsdRate['data'][0]['amount'])) {
                 $usdAmount = $cryptoToUsdRate['data'][0]['amount'];
             }
             $truncationValue = ($coinremitterOrder['fiat_amount'] * $truncationValue) / $usdAmount;
@@ -196,11 +201,24 @@ class Webhook extends \Magento\Framework\App\Action\Action
             $status = $statusCode['expired'];
         }
 
+        if ($this->apiCall->isInvoiceExpirable($status) && $expire_on != "") {
+            $expireTimestamp = strtotime($expire_on);
+            $current = strtotime(date("Y-m-d H:i:s"));
+            if (
+                $expireTimestamp > 0
+                && ($expireTimestamp - $current) < 1
+                && !$this->apiCall->hasUnconfirmedPreExpiryTransaction($trxMeta, $expireTimestamp)
+            ) {
+                $this->orderManagement->cancel($orderId);
+                $status = $statusCode['expired'];
+            }
+        }
+
         $trxMeta = json_encode($trxMeta);
         $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount` = ?, `paid_fiat_amount` = ?, `order_status` = ?, `transaction_meta` = ? WHERE `payment_address` = ?";
         $connection->query($sql, [$total_paid, $total_fiat_paid, $status, $trxMeta, $coinremitterOrder['payment_address']]);
         if ($status == $statusCode['paid'] || $status == $statusCode['over_paid']) {
-            $this->orderConfirm($orderId);
+            $this->apiCall->confirmOrder($orderId);
             return $this->getResponse()->setBody('Order paid');
         }
         return $this->getResponse()->setBody('Order Updated');
@@ -246,19 +264,6 @@ class Webhook extends \Magento\Framework\App\Action\Action
         return $order;
     }
 
-    public function orderConfirm($_order_id)
-    {
-        $objectManager = \Magento\Framework\App\ObjectManager::getInstance();
-        $orders = $objectManager->create('\Magento\Sales\Model\Order')->load($_order_id);
-        if (!$orders->getId() || $this->apiCall->isMagentoOrderClosedOrCanceled($orders)) {
-            return;
-        }
-        $orderState = $this->getStoreConfig('payment/coinremitter_checkout/order_status');
-        $orders->setStatus($orderState);
-        $orders->save();
-        $this->downloadableOrder($_order_id);
-    }
-
     public function orderCancel($_order_id)
     {
         $this->orderManagement->cancel($_order_id);
@@ -271,27 +276,5 @@ class Webhook extends \Magento\Framework\App\Action\Action
             \Magento\Store\Model\ScopeInterface::SCOPE_STORE
         );
         return $_val;
-    }
-
-    public function downloadableOrder($orderId)
-    {
-        $objectManager = \Magento\Framework\App\ObjectManager::getInstance();
-        $order = $objectManager->create('Magento\Sales\Api\Data\OrderInterface')->load($orderId);
-        $orderItems = $order->getAllItems();
-        $isDownloadableType = null;
-        foreach ($orderItems as $item) {
-            $product = $this->productRepository->get($item->getSku());
-            if ($product->getTypeId() === \Magento\Downloadable\Model\Product\Type::TYPE_DOWNLOADABLE) {
-                $isDownloadableType = true;
-                break;
-            }
-        }
-        if ($isDownloadableType) {
-            $resource = $objectManager->get('Magento\Framework\App\ResourceConnection');
-            $connection = $resource->getConnection();
-            $status = \Magento\Downloadable\Model\Link\Purchased\Item::LINK_STATUS_AVAILABLE;
-            $sql = "UPDATE downloadable_link_purchased_item SET status = ? WHERE purchased_id IN (SELECT purchased_id FROM downloadable_link_purchased WHERE order_id = ?)";
-            $result = $connection->query($sql, [$status, $orderId]);
-        }
     }
 }

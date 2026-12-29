@@ -75,7 +75,10 @@ class Cancel extends \Magento\Framework\App\Action\Action
 
         $date_diff = 0;
         $current = strtotime(date("Y-m-d H:i:s"));
-        $expire_on = strtotime($coinremitterOrder['expiry_date']);
+        $expire_on = (int)strtotime($coinremitterOrder['expiry_date']);
+        if ($expire_on <= 0) {
+            return $resultRedirect;
+        }
         $date_diff = $expire_on - $current;
         if ($date_diff > 0) {
             return $resultRedirect;
@@ -99,18 +102,51 @@ class Cancel extends \Magento\Framework\App\Action\Action
         if (!$transactions || !$transactions['success']) {
             return $resultRedirect;
         }
-        if (!empty($transactions['data']['transactions'])) {
+        $allTrx = $transactions['data']['transactions'] ?? [];
+        if ($this->apiCall->hasUnconfirmedPreExpiryTransaction($allTrx, $expire_on)) {
             return $resultRedirect;
         }
-        if ($coinremitterOrder['order_status'] != $this->apiCall->orderStatusCode['pending']) {
+        if (!$this->apiCall->isInvoiceExpirable($coinremitterOrder['order_status'])) {
+            return $resultRedirect;
+        }
+
+        $syncResult = $this->apiCall->syncAddressTransactions($coinremitterOrder, $allTrx, $expire_on);
+        if (!$this->apiCall->isInvoiceExpirable($syncResult['status'])) {
+            if ($syncResult['update_required']) {
+                $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount` = ?, `paid_fiat_amount` = ?, `order_status` = ?, `transaction_meta` = ? WHERE `order_id` = ?";
+                $connection->query(
+                    $sql,
+                    [
+                        $syncResult['total_paid'],
+                        $syncResult['total_fiat_paid'],
+                        $syncResult['status'],
+                        json_encode($syncResult['trx_meta']),
+                        $orderId
+                    ]
+                );
+            }
+            if (in_array((int)$syncResult['status'], [$this->apiCall->orderStatusCode['paid'], $this->apiCall->orderStatusCode['over_paid']], true)) {
+                $this->apiCall->confirmOrder($orderId);
+                $resultRedirect->setPath('coinremitter/invoice/success', ['order_id' => $orderId]);
+            }
             return $resultRedirect;
         }
 
         if (strtolower($order_status) == 'pending' || strtolower($order_status) == 'canceled') {
             $this->orderManagement->cancel($orderId);
             $this->checkoutSession->clearQuote();
-            $sql = "UPDATE `coinremitter_orders` SET `order_status` = 4 WHERE `order_id` = ?";
-            $connection->query($sql, [$orderId]);
+            $expireStatus = $this->apiCall->orderStatusCode['expired'];
+            $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount` = ?, `paid_fiat_amount` = ?, `order_status` = ?, `transaction_meta` = ? WHERE `order_id` = ?";
+            $connection->query(
+                $sql,
+                [
+                    $syncResult['total_paid'],
+                    $syncResult['total_fiat_paid'],
+                    $expireStatus,
+                    json_encode($syncResult['trx_meta']),
+                    $orderId
+                ]
+            );
         }
         return $this->resultPageFactory->create();
     }
